@@ -328,6 +328,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Remove coordinator
     if unload_ok and entry.entry_id in hass.data.get(DOMAIN, {}):
         hass.data[DOMAIN][entry.entry_id].cancel_hold()
+        hass.data[DOMAIN][entry.entry_id].cancel_slideshow_resume()
         del hass.data[DOMAIN][entry.entry_id]
         _LOGGER.debug("GeekMagic integration unloaded for %s", host)
 

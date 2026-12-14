@@ -11,6 +11,7 @@ edges crisp.
 
 from __future__ import annotations
 
+import math
 from io import BytesIO
 from typing import TYPE_CHECKING
 
@@ -200,3 +201,29 @@ class Renderer:
         buffer = BytesIO()
         final_img.save(buffer, format="PNG")
         return buffer.getvalue()
+
+
+def compose_overview(pngs: Sequence[bytes]) -> bytes:
+    """Lay several screens out in one square PNG, in reading order.
+
+    Square because everything that shows a display's preview expects its
+    shape; one screen comes back as it is.
+    """
+    if len(pngs) == 1:
+        return pngs[0]
+    gap = 8
+    columns = math.ceil(math.sqrt(len(pngs)))
+    side = columns * DISPLAY_WIDTH + (columns - 1) * gap
+    rows = math.ceil(len(pngs) / columns)
+    top = (side - rows * DISPLAY_HEIGHT - (rows - 1) * gap) // 2
+    overview = Image.new("RGB", (side, side), (0, 0, 0))
+    for index, png in enumerate(pngs):
+        row, column = divmod(index, columns)
+        with Image.open(BytesIO(png)) as screen:
+            overview.paste(
+                screen.convert("RGB"),
+                (column * (DISPLAY_WIDTH + gap), top + row * (DISPLAY_HEIGHT + gap)),
+            )
+    buffer = BytesIO()
+    overview.save(buffer, format="PNG")
+    return buffer.getvalue()

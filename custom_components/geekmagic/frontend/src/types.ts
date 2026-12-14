@@ -133,6 +133,9 @@ export interface DeviceConfig {
   display_mode?: string | null;
   /** The assigned view on screen; null in a built-in mode. */
   current_view_id?: string | null;
+  /** Seconds per view while the display cycles by itself (Send All Views):
+   * then ``current_view_id`` is only the view last shown from here. 0: no. */
+  device_cycle_interval?: number;
   builtin_mode?: string | null;
   /** Entity ids of the device's controls, resolved from the registry. */
   entities?: DeviceEntities;

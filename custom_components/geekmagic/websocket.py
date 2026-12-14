@@ -403,7 +403,10 @@ def _loaded_device(
         "brightness": coordinator.device_brightness_percent,
         "online": coordinator.last_update_success,
         "display_mode": coordinator.display_mode,
+        # While the device cycles by itself (Send All Views), this is the
+        # view last shown from here, not necessarily the one on screen.
         "current_view_id": coordinator.current_view_id,
+        "device_cycle_interval": coordinator.device_cycle_interval,
         "builtin_mode": _builtin_mode_name(coordinator),
         "entities": _device_entities(hass, coordinator),
     }
@@ -419,6 +422,7 @@ def _unloaded_device(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, Any]:
         "online": False,
         "display_mode": None,
         "current_view_id": None,
+        "device_cycle_interval": 0,
         "builtin_mode": None,
         "entities": {},
     }

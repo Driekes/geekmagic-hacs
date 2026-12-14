@@ -14,9 +14,9 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 
 from ..const import (
-    CONF_ALBUM_VIEWS,
     CONF_ENABLE_ANIMATIONS,
     CONF_SCREEN_CYCLE_INTERVAL,
+    CONF_SEND_ALL_VIEWS,
     DEFAULT_ENABLE_ANIMATIONS,
     DOMAIN,
 )
@@ -65,7 +65,7 @@ async def async_setup_entry(
         GeekMagicAnimationsSwitch(coordinator),
     ]
     if coordinator.device.capabilities.supports_album_views is True:
-        entities.append(GeekMagicAlbumViewsSwitch(coordinator))
+        entities.append(GeekMagicSendAllViewsSwitch(coordinator))
 
     async_add_entities(entities)
 
@@ -241,8 +241,8 @@ class GeekMagicAnimationsSwitch(GeekMagicEntity, SwitchEntity):
         _LOGGER.debug("Animated rendering disabled")
 
 
-class GeekMagicAlbumViewsSwitch(GeekMagicEntity, SwitchEntity):
-    """Opt-in switch that keeps every assigned view in the Pro's album.
+class GeekMagicSendAllViewsSwitch(GeekMagicEntity, SwitchEntity):
+    """Opt-in switch that sends every assigned view to the Pro's album.
 
     Off by default, the album holds the view on screen only. When on, the
     other assigned views are uploaded next to it, so a tap on the device
@@ -250,26 +250,26 @@ class GeekMagicAlbumViewsSwitch(GeekMagicEntity, SwitchEntity):
     itself. Only created for firmware with such an album.
     """
 
-    _attr_name = "Album Views"
+    _attr_name = "Send All Views"
     _attr_icon = "mdi:image-multiple"
 
     def __init__(self, coordinator: GeekMagicCoordinator) -> None:
         """Initialize album views switch."""
-        super().__init__(coordinator, "album_views")
+        super().__init__(coordinator, "send_all_views")
 
     @property
     def is_on(self) -> bool:
-        """Return True when the other views are kept in the album."""
-        return bool(self.coordinator.options.get(CONF_ALBUM_VIEWS, False))
+        """Return True when every assigned view is sent to the device."""
+        return bool(self.coordinator.options.get(CONF_SEND_ALL_VIEWS, False))
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        """Keep every assigned view in the album."""
+        """Send every assigned view."""
         self._set_option(True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        """Keep only the view on screen in the album."""
+        """Send only the view on screen."""
         self._set_option(False)
 
     def _set_option(self, enabled: bool) -> None:
-        new_options = {**self.coordinator.entry.options, CONF_ALBUM_VIEWS: enabled}
+        new_options = {**self.coordinator.entry.options, CONF_SEND_ALL_VIEWS: enabled}
         self.hass.config_entries.async_update_entry(self.coordinator.entry, options=new_options)

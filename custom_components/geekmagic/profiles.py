@@ -358,7 +358,7 @@ class FirmwareProfile:
         """Delete every album file except filename.
 
         ``keep_prefix`` also spares the files whose name starts with it: the
-        other assigned views, when Album Views keeps them in the album.
+        other assigned views, when Send All Views keeps them in the album.
 
         The uploaded file is looked for BEFORE anything is deleted. The
         listing is scraped from an undocumented HTML page and can lag an

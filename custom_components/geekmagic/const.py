@@ -75,12 +75,12 @@ MAX_IMAGE_SIZE = 400 * 1024  # 400KB max size for device uploads
 # switched to another mode on its own web UI.
 FORCED_REPUSH_INTERVAL = 300  # seconds
 
-# With Album Views on, the assigned views that are not on screen wait in the
+# With Send All Views on, the assigned views that are not on screen wait in the
 # device's picture album under this name plus their number, next to the
-# dashboard itself. They are only seen when someone browses to them, so they
-# are rendered at most this often (each changed one is a flash write).
+# dashboard itself. They follow the refresh interval, but are rendered at most
+# this often: every changed one is a flash write, times the number of views.
 ALBUM_VIEW_PREFIX = "dashboard_view_"
-ALBUM_VIEWS_INTERVAL = 300  # seconds
+ALBUM_VIEWS_INTERVAL = 60  # seconds
 # Without a slideshow the Picture app only repaints a picture that is selected
 # again, which also ends someone's browsing. A new frame of the dashboard does
 # that at most this often.
@@ -96,7 +96,7 @@ CONF_LAYOUT = "layout"
 CONF_CUSTOM_SLOTS = "custom_slots"
 CONF_WIDGETS = "widgets"
 CONF_MANAGE_PRO_ALBUM = "manage_pro_album"
-CONF_ALBUM_VIEWS = "album_views"
+CONF_SEND_ALL_VIEWS = "send_all_views"
 CONF_PROFILE_ID = "profile_id"
 CONF_MODEL_NAME = "model_name"
 CONF_FIRMWARE_VERSION = "firmware_version"
