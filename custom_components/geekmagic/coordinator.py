@@ -17,6 +17,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
+    ALBUM_RESELECT_INTERVAL,
     ALBUM_VIEW_PREFIX,
     ALBUM_VIEWS_INTERVAL,
     BACKOFF_LOG_INTERVAL,
@@ -200,6 +201,13 @@ class GeekMagicCoordinator(DataUpdateCoordinator):
         self._album_uploads: dict[str, bytes] = {}  # filename -> what it holds
         # (push epoch, screen shown, monotonic time) of the last full sync
         self._album_synced: tuple[int, int, float] | None = None
+        # What the album was last told to play (see ``_album_playback_wanted``),
+        # when, and whether the dashboard has a newer frame than it painted
+        self._album_playback: tuple[object, ...] | None = None
+        self._album_selected_at: float = 0
+        self._album_repaint_due: bool = False
+        self._album_choice: int = 0  # view_selection_serial already shown
+        self._dashboard_filename: str = "dashboard.jpg"
         # Set while the album still holds views of a switched-off Album Views
         self._album_cleanup_pending: bool = False
 
@@ -710,7 +718,9 @@ class GeekMagicCoordinator(DataUpdateCoordinator):
             # Which views cycle changes no screen and no frame: no rebuild,
             # no cache flush, no forced upload (a flash write) for an
             # automation that flips it often.
+            # (A slideshow on the device does leave skipped views out.)
             self.options = migrated
+            self._album_synced = None
             self._apply_update_interval()
             return
 
@@ -763,7 +773,7 @@ class GeekMagicCoordinator(DataUpdateCoordinator):
         """
         refresh = int(self.options.get(CONF_REFRESH_INTERVAL, DEFAULT_REFRESH_INTERVAL))
         cycle = int(self.options.get(CONF_SCREEN_CYCLE_INTERVAL, DEFAULT_SCREEN_CYCLE_INTERVAL))
-        if 0 < cycle < refresh and self._has_cycle():
+        if 0 < cycle < refresh and self._has_cycle() and not self.album_views_enabled:
             return cycle
         return refresh
 
@@ -1124,6 +1134,9 @@ class GeekMagicCoordinator(DataUpdateCoordinator):
                 # A built-in is one stop of the rotation: with no other view
                 # cycling, it hands back to the one that does.
                 target = self._current_screen
+            if self.album_views_enabled and self._display_mode == "custom":
+                # The device cycles by itself, through its album
+                target = None
             if cycle_interval > 0 and target is not None:
                 now = time.time()
                 if now - self._last_screen_change >= cycle_interval - CYCLE_DEADLINE_SLACK:
@@ -1389,6 +1402,8 @@ class GeekMagicCoordinator(DataUpdateCoordinator):
 
             epoch = self._push_epoch
             self._last_push = None
+            self._dashboard_filename = filename
+            self._album_repaint_due = True
             await self.device.display_rendered_dashboard(
                 RenderedDashboardRequest(
                     image_data=payload,
@@ -1415,20 +1430,12 @@ class GeekMagicCoordinator(DataUpdateCoordinator):
 
         On every change that invalidates the frame on screen (options, an
         edited view, a manual refresh, an outage), when another view was
-        asked for, and otherwise every ``ALBUM_VIEWS_INTERVAL``. View Cycling
-        moves the screen too, but following it would rewrite the album on
-        every step.
+        asked for, and otherwise every ``ALBUM_VIEWS_INTERVAL``.
         """
         if self._album_synced is None:
             return True
         epoch, screen, synced_at = self._album_synced
-        if epoch != self._push_epoch:
-            return True
-        cycling = (
-            self.options.get(CONF_SCREEN_CYCLE_INTERVAL, DEFAULT_SCREEN_CYCLE_INTERVAL) > 0
-            and self._has_cycle()
-        )
-        if screen != self._current_screen and not cycling:
+        if epoch != self._push_epoch or screen != self._current_screen:
             return True
         # Slack: with a refresh interval as long as this one, a few ms of
         # jitter would otherwise skip every other sync.
@@ -1447,6 +1454,12 @@ class GeekMagicCoordinator(DataUpdateCoordinator):
         """
         if self._display_mode != "custom" or self._paused:
             return
+        if self.album_views_enabled:
+            try:
+                await self._async_apply_album_playback()
+            except Exception as err:
+                # The views are still worth uploading: a tap shows them
+                _LOGGER.debug("Could not set what the album plays: %s", err)
         try:
             if self.album_views_enabled:
                 if self._album_sync_due():
@@ -1455,6 +1468,54 @@ class GeekMagicCoordinator(DataUpdateCoordinator):
                 await self._async_remove_album_views()
         except Exception as err:
             _LOGGER.debug("Could not update the album's other views: %s", err)
+
+    def _album_slideshow_interval(self) -> int:
+        """Seconds per picture of the device's own slideshow; 0 without one."""
+        interval = int(self.options.get(CONF_SCREEN_CYCLE_INTERVAL, DEFAULT_SCREEN_CYCLE_INTERVAL))
+        return interval if interval > 0 and self._has_cycle() else 0
+
+    def _notification_showing(self) -> bool:
+        return self._notification_data is not None and time.time() < self._notification_expiry
+
+    async def _async_apply_album_playback(self) -> None:
+        """Let the album play the way View Cycling asks, and stay current.
+
+        With View Cycling on, the device runs the slideshow: it loads each
+        picture again when its turn comes, so every view shows its latest
+        upload, a tap still moves on, and it goes on while Home Assistant
+        is away. A notification, a held view and a view someone just asked
+        for can't wait for their turn: those select the dashboard, and the
+        slideshow resumes on the next update after them.
+
+        With it off, the dashboard is selected when it has a new frame: the
+        Picture app does not repaint an overwritten picture by itself.
+        """
+        interval = self._album_slideshow_interval()
+        asked = self._album_choice != self.view_selection_serial
+        async with self._device_mode_lock:
+            if self._display_mode != "custom" or self._paused:
+                return
+            if interval and not (asked or self._hold or self._notification_showing()):
+                wanted: tuple[object, ...] = ("slideshow", interval, self._push_epoch)
+                if wanted != self._album_playback:
+                    await self.device.set_album_display(interval=interval, gif_loop=None)
+                    self._album_playback = wanted
+                return
+
+            wanted = (
+                "dashboard",
+                self._current_screen,
+                self._notification_showing(),
+                self._push_epoch,
+            )
+            rested = time.monotonic() - self._album_selected_at >= ALBUM_RESELECT_INTERVAL
+            if wanted == self._album_playback and not (self._album_repaint_due and rested):
+                return
+            await self.device.select_album_image(self._dashboard_filename)
+            self._album_playback = wanted
+            self._album_selected_at = time.monotonic()
+            self._album_repaint_due = False
+            self._album_choice = self.view_selection_serial
 
     async def _async_upload_album_views(self) -> None:
         """Render the views not on screen and upload the ones that changed."""
@@ -1468,17 +1529,15 @@ class GeekMagicCoordinator(DataUpdateCoordinator):
                 or self._paused
             )
 
-        if self._album_synced is None:
-            await self.device.set_album_browsing(True)
-
         # The listing decides, not our memory: a file the device lost (a
         # reset, a cleanup on its web page) is uploaded again.
         files = await self.device.get_pro_image_files()
         present = {file.name for file in files}
         self._album_inputs.display = resolve_display_context(self.hass, self.config_entry)
+        slideshow = self._album_slideshow_interval() > 0
         wanted: set[str] = set()
         for index, layout in enumerate(list(self._layouts)):
-            if index == shown:
+            if index == shown or (slideshow and not self._cycles(index)):
                 continue
             await self._album_inputs.async_gather(layout_widgets(layout))
             payload, _frame, filename = await self.hass.async_add_executor_job(
@@ -1508,8 +1567,11 @@ class GeekMagicCoordinator(DataUpdateCoordinator):
         async with self._device_mode_lock:
             files = await self.device.get_pro_image_files()
             await self._async_delete_album_views(files, keep=set())
-            await self.device.set_album_browsing(False)
+            # Back to what a managed dashboard runs on: one picture, loaded
+            # again every second
+            await self.device.set_album_display(gif_loop=None)
             self._album_synced = None
+            self._album_playback = None
             self._album_cleanup_pending = False
 
     async def _async_delete_album_views(self, files: list[DeviceFile], keep: set[str]) -> None:

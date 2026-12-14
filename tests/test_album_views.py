@@ -18,10 +18,13 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.geekmagic import coordinator as coordinator_module
 from custom_components.geekmagic.const import (
+    ALBUM_RESELECT_INTERVAL,
     ALBUM_VIEWS_INTERVAL,
     CONF_ALBUM_VIEWS,
     CONF_MANAGE_PRO_ALBUM,
+    CONF_REFRESH_INTERVAL,
     CONF_SCREEN_CYCLE_INTERVAL,
+    CONF_SKIPPED_VIEWS,
     CONF_WIDGETS,
     DOMAIN,
 )
@@ -57,7 +60,14 @@ class FakeAlbumDevice(MagicMock):
         self.get_space = AsyncMock(return_value=None)
         self.set_theme = AsyncMock()
         self.set_theme_custom = AsyncMock()
-        self.set_album_browsing = AsyncMock()
+        # ("dashboard", filename) or ("slideshow", seconds), as last told
+        self.plays: list[tuple[str, object]] = []
+        self.select_album_image = AsyncMock(
+            side_effect=lambda name: self.plays.append(("dashboard", name))
+        )
+        self.set_album_display = AsyncMock(
+            side_effect=lambda interval=1, **_: self.plays.append(("slideshow", interval))
+        )
         self.is_builtin_theme = MagicMock(return_value=False)
         self.display_rendered_dashboard = AsyncMock(side_effect=self._display)
         self.upload = AsyncMock(side_effect=self._upload)
@@ -99,7 +109,8 @@ def coordinator(hass, device):
     coordinator.async_request_refresh = AsyncMock()
 
     def render(layout, _inputs, stem="dashboard"):
-        data = device.content[coordinator._layouts.index(layout)]
+        known = layout in coordinator._layouts
+        data = device.content[coordinator._layouts.index(layout)] if known else b"notification"
         return data, Image.new("RGB", (240, 240)), f"{stem}.jpg"
 
     with patch.object(coordinator, "_render_layout", side_effect=render):
@@ -118,7 +129,6 @@ async def test_other_views_sit_next_to_the_dashboard(coordinator, device):
         "dashboard_view_2.jpg": b"view 2",
         "dashboard_view_3.jpg": b"view 3",
     }
-    device.set_album_browsing.assert_awaited_once_with(True)
 
 
 async def test_off_by_default(hass, coordinator, device):
@@ -188,16 +198,119 @@ async def test_showing_another_view_swaps_one_file(coordinator, device):
     }
 
 
-async def test_view_cycling_does_not_rewrite_the_album_on_every_step(coordinator, device):
-    _set(coordinator, **{CONF_SCREEN_CYCLE_INTERVAL: 30})
-    await coordinator._async_update_data()
-    device.uploaded.clear()
+class TestSlideshow:
+    """View Cycling with Album Views on runs on the device."""
 
-    coordinator._last_screen_change -= 31
-    await coordinator._async_update_data()
+    @pytest.fixture(autouse=True)
+    def cycling(self, coordinator):
+        _set(coordinator, **{CONF_SCREEN_CYCLE_INTERVAL: 30})
 
-    assert coordinator.current_screen == 1
-    assert device.uploaded == []
+    async def test_the_device_cycles_and_home_assistant_does_not(self, coordinator, device):
+        await coordinator._async_update_data()
+        assert device.plays == [("slideshow", 30)]
+        device.uploaded.clear()
+
+        coordinator._last_screen_change -= 31
+        await coordinator._async_update_data()
+
+        assert coordinator.current_screen == 0
+        assert device.uploaded == []
+        assert device.plays == [("slideshow", 30)]  # told once
+
+    async def test_a_new_frame_does_not_interrupt_it(self, coordinator, device):
+        await coordinator._async_update_data()
+        device.content[0] = b"view 1, later"
+        coordinator._album_selected_at -= ALBUM_RESELECT_INTERVAL
+
+        await coordinator._async_update_data()
+
+        assert device.album["dashboard.jpg"] == b"view 1, later"
+        assert device.plays == [("slideshow", 30)]
+
+    async def test_it_follows_the_interval_and_the_switch(self, coordinator, device):
+        await coordinator._async_update_data()
+        _set(coordinator, **{CONF_SCREEN_CYCLE_INTERVAL: 60})
+        await coordinator._async_update_data()
+        _set(coordinator, **{CONF_SCREEN_CYCLE_INTERVAL: 0})
+        await coordinator._async_update_data()
+
+        assert device.plays == [
+            ("slideshow", 30),
+            ("slideshow", 60),
+            ("dashboard", "dashboard.jpg"),
+        ]
+
+    async def test_a_skipped_view_is_not_in_it(self, coordinator, device):
+        await coordinator._async_update_data()
+        _set(coordinator, **{CONF_SKIPPED_VIEWS: ["view_b"]})
+        await coordinator._async_update_data()
+
+        assert set(device.album) == {"dashboard.jpg", "dashboard_view_3.jpg"}
+
+    async def test_a_view_asked_for_shows_first(self, coordinator, device):
+        await coordinator._async_update_data()
+
+        await coordinator.async_set_screen(2)
+        await coordinator._async_update_data()
+        assert device.plays[-1] == ("dashboard", "dashboard.jpg")
+        assert device.album["dashboard.jpg"] == b"view 3"
+
+        await coordinator._async_update_data()
+        assert device.plays[-1] == ("slideshow", 30)
+
+    async def test_a_notification_does_not_wait_for_its_turn(self, coordinator, device):
+        await coordinator._async_update_data()
+
+        with patch.object(coordinator.hass.loop, "call_later"):
+            await coordinator.trigger_notification({"message": "Ding", "duration": 60})
+        await coordinator._async_update_data()
+        assert device.album["dashboard.jpg"] == b"notification"
+        assert device.plays[-1] == ("dashboard", "dashboard.jpg")
+
+        coordinator._clear_notification()
+        await coordinator._async_update_data()
+        assert device.plays[-1] == ("slideshow", 30)
+
+    async def test_it_does_not_set_the_update_pace(self, coordinator):
+        """Nothing has to be rendered for the device to change pictures."""
+        _set(coordinator, **{CONF_REFRESH_INTERVAL: 300})
+        assert coordinator.update_interval.total_seconds() == 300
+
+        _set(coordinator, **{CONF_ALBUM_VIEWS: False})
+        assert coordinator.update_interval.total_seconds() == 30
+
+
+async def test_without_a_slideshow_a_new_frame_is_selected_to_repaint(coordinator, device):
+    """The Picture app does not repaint an overwritten picture by itself."""
+    await coordinator._async_update_data()
+    assert device.plays == [("dashboard", "dashboard.jpg")]
+
+    # Unchanged: whoever is browsing is left alone
+    coordinator._album_selected_at -= ALBUM_RESELECT_INTERVAL
+    await coordinator._async_update_data()
+    assert len(device.plays) == 1
+
+    device.content[0] = b"view 1, later"
+    await coordinator._async_update_data()
+    assert len(device.plays) == 2
+
+
+async def test_fast_frames_do_not_end_browsing_every_time(coordinator, device):
+    await coordinator._async_update_data()
+    device.content[0] = b"view 1, later"
+    await coordinator._async_update_data()
+    assert len(device.plays) == 1  # too soon after the last one
+
+    coordinator._album_selected_at -= ALBUM_RESELECT_INTERVAL
+    await coordinator._async_update_data()
+    assert len(device.plays) == 2  # owed, though this frame is unchanged
+
+
+async def test_views_are_uploaded_even_if_the_album_cannot_be_told(coordinator, device):
+    with patch.object(device, "select_album_image", AsyncMock(side_effect=RuntimeError)):
+        await coordinator._async_update_data()
+
+    assert len(device.album) == 3
 
 
 async def test_an_unassigned_view_leaves_and_own_pictures_stay(coordinator, device):
@@ -218,7 +331,7 @@ async def test_switching_off_removes_only_our_views(coordinator, device):
     await coordinator._async_update_data()
 
     assert set(device.album) == {"dashboard.jpg", "holiday.jpg"}
-    device.set_album_browsing.assert_awaited_with(False)
+    device.set_album_display.assert_awaited_once_with(gif_loop=None)
     device.get_pro_image_files.reset_mock()
     await coordinator._async_update_data()
     device.get_pro_image_files.assert_not_awaited()
@@ -308,27 +421,18 @@ class TestProfile:
 
         assert deleted(transport) == ["/delete?file=/image/holiday.jpg"]
 
-    @pytest.mark.parametrize(
-        ("settings", "enabled", "expected"),
-        [
-            # Never configured: a still album, one picture at a time
-            (None, True, ["/set?i_i=1&gif_loop=1&autoplay=0"]),
-            # The slideshow the integration itself set up, off and on again
-            ({"i_i": "1", "gif_loop": "3", "autoplay": 1}, True, ["/set?i_i=1&autoplay=0"]),
-            ({"i_i": "1", "gif_loop": "3", "autoplay": 0}, False, ["/set?i_i=1&autoplay=1"]),
-            # Anything else is the user's choice
-            ({"i_i": "30", "gif_loop": "1", "autoplay": 1}, True, []),
-            ({"i_i": "30", "gif_loop": "1", "autoplay": 0}, False, []),
-            ({"i_i": "1", "gif_loop": "1", "autoplay": 0}, True, []),
-            (None, False, []),
-        ],
-    )
-    async def test_album_browsing(self, settings, enabled, expected):
-        transport = FakeTransport(json_by_path={"/.sys/album.json": settings} if settings else {})
+    async def test_select_uses_the_path_the_firmware_lists(self):
+        rows = "<tr><td><a href='/image//dashboard.jpg'>dashboard.jpg</a></td><td>16</td></tr>"
+        transport = FakeTransport(text_by_path={"/filelist?dir=/image/": rows})
+        profile = StockProProfile(transport)
 
-        await StockProProfile(transport).set_album_browsing(enabled)
+        await profile.select_album_image("dashboard.jpg")
 
-        assert [path for path, _action in transport.checked] == expected
+        assert [path for path, _action in transport.checked] == [
+            "/set?album_path=/image//dashboard.jpg&album_autoplay=0"
+        ]
+        with pytest.raises(RuntimeError, match="was not found in the album"):
+            await profile.select_album_image("gone.jpg")
 
     def test_only_the_pro_supports_it(self):
         assert StockProProfile(FakeTransport()).capabilities.supports_album_views is True

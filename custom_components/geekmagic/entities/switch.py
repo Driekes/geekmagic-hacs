@@ -246,8 +246,8 @@ class GeekMagicAlbumViewsSwitch(GeekMagicEntity, SwitchEntity):
 
     Off by default, the album holds the view on screen only. When on, the
     other assigned views are uploaded next to it, so a tap on the device
-    browses them in its Picture app. Only created for firmware with such an
-    album.
+    browses them in its Picture app and View Cycling runs on the device
+    itself. Only created for firmware with such an album.
     """
 
     _attr_name = "Album Views"

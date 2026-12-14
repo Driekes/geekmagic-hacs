@@ -28,13 +28,18 @@ The Picture app's **Auto display** setting (in the device's web UI) is yours: th
 
 ### Browsing views with the touch button
 
-The stock firmware doesn't report taps to Home Assistant, but its Picture app shows the next picture of the album on a tap (seen on V3.4.88EN). Turn on the **Album Views** switch (`switch.<device>_album_views`) to keep every assigned view in the album: the view on screen stays `dashboard.jpg`, the others sit next to it as `dashboard_view_<n>.jpg`. A tap then browses your views, even while Home Assistant is down.
+The stock firmware doesn't report taps to Home Assistant, but its Picture app shows the next picture of the album on a tap. Turn on the **Album Views** switch (`switch.<device>_album_views`) to keep every assigned view in the album: the view on screen stays `dashboard.jpg`, the others sit next to it as `dashboard_view_<n>.jpg`. A tap then browses your views, even while Home Assistant is down. (Tested on V3.4.88EN.)
 
-- The views that are not on screen are refreshed every 5 minutes, and right after you edit, assign or show a view or press **Refresh Display**. The view on screen keeps following the refresh interval.
-- Home Assistant doesn't know which picture you tapped to: the Display select and the preview keep naming the view it last showed.
-- **Auto display** would flip through the views by itself. The 1-second setting the integration gives a new album is switched off with Album Views on, and back on with it off. Any other interval is left as you set it.
-- Use it instead of View Cycling. With both on, the album follows the cycled view only every 5 minutes, so a view can be missing or in there twice until then.
-- With **Manage Pro Picture Album** on, the cleanup spares these files. Turning Album Views off removes them, and never your own pictures.
+**View Cycling** then runs on the device, as the album's slideshow (its web page calls it Auto display), at the View Cycle Interval. This is the recommended way to use it: the Picture app loads each picture again when its turn comes, so every view shows its latest upload, and a tap still moves on.
+
+With View Cycling off, the Picture app keeps painting the picture it has loaded, even after a newer one was uploaded. So the integration selects the dashboard again when it has a new frame, at most once a minute. That also brings the display back to it from a view you tapped to.
+
+- The views that are not `dashboard.jpg` are refreshed every 5 minutes, and right after you edit, assign or show a view or press **Refresh Display**. `dashboard.jpg` follows the refresh interval.
+- A notification, `geekmagic.show_view` and a view picked in Home Assistant show at once. The slideshow resumes with the next refresh after them.
+- Skipped views are left out of the album while View Cycling is on.
+- Home Assistant doesn't know which picture is showing: the Display select and the preview name the view in `dashboard.jpg`.
+- Your own pictures in the album take part in browsing and in the slideshow. With **Manage Pro Picture Album** on, they are deleted as before; the views are not.
+- Turning Album Views off removes its files, and never your own pictures.
 
 ## Alternative firmware
 

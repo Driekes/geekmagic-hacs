@@ -299,9 +299,6 @@ class FirmwareProfile:
             autoplay,
         )
 
-    async def set_album_browsing(self, enabled: bool) -> None:
-        """Prepare the album for browsing by hand; nothing to do without Album Views."""
-
     async def get_image_files(self) -> list[DeviceFile]:
         """List files in the stock firmware image album."""
         html = await self.transport.get_text("/filelist?dir=/image/")
@@ -335,6 +332,23 @@ class FirmwareProfile:
         await self.clear_images()
         for file in await self.get_image_files():
             await self.delete_file(file.path)
+
+    async def select_album_image(self, filename: str) -> None:
+        """Show one album picture, read from storage again, and stop the slideshow.
+
+        What "Set cover image" on the Pro's web page does. The Picture app
+        keeps painting the picture it has loaded, so this is also how an
+        overwritten one gets on screen. The path is taken from the listing:
+        the firmware writes it its own way (``/image//dashboard.jpg``).
+        """
+        for file in await self.get_image_files():
+            if file.name == filename:
+                await self.transport.get_checked(
+                    f"/set?album_path={quote(file.path)}&album_autoplay=0",
+                    "album picture selection",
+                )
+                return
+        raise RuntimeError(f"{filename} was not found in the album")
 
     async def image_exists(self, filename: str) -> bool:
         """Return whether the stock firmware image album contains filename."""
@@ -631,31 +645,6 @@ class StockProProfile(FirmwareProfile):
         if album is None or album.autoplay is None:
             await self.set_album_display()
         self._album_display_checked = True
-
-    async def set_album_browsing(self, enabled: bool) -> None:
-        """Stop the album from flipping by itself while it holds several views.
-
-        ``_ensure_album_display`` gives a never-configured album a 1-second
-        slideshow, harmless with one picture but a flicker through the views
-        with more. Only that setting is switched off (and back on when
-        Album Views is): any other interval is a slideshow the user chose.
-        """
-        try:
-            album = await self.get_album_settings()
-        except aiohttp.ClientResponseError as err:
-            if err.status != 404:
-                raise
-            album = None
-        configured = album is not None and album.autoplay is not None
-        ours = album is not None and configured and album.interval == 1
-        if enabled:
-            if not configured:
-                await self.set_album_display(autoplay=0)
-            elif ours and album is not None and album.autoplay:
-                await self.set_album_display(gif_loop=None, autoplay=0)
-            self._album_display_checked = True
-        elif ours and album is not None and not album.autoplay:
-            await self.set_album_display(gif_loop=None, autoplay=1)
 
     async def set_image(self, filename: str, try_menu_navigation: bool = False) -> None:
         """Prepare Pro Picture album mode for the uploaded image."""

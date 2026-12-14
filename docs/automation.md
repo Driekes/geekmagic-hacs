@@ -18,7 +18,7 @@ Entity IDs follow the device's name: a device named "Desk Display" gets `number.
 | `switch.<device>_view_cycling` | Switch | Automatically rotate through the assigned views, stepping over [skipped](#showing-and-skipping-views) ones (off by default; turning it on starts at 30 s) |
 | `number.<device>_view_cycle_interval` | Number | Seconds between views when cycling (0-300 in 1 s steps, 0 = manual only). An interval shorter than the refresh interval also sets how often the display renders while cycling. The interval counts from the end of one upload, so each view stays up for the interval plus the time the next frame takes to render and upload (a couple of seconds) |
 | `switch.<device>_animations` | Switch | Render [animated widgets](html-widget.md#animated-widgets-opt-in) as GIFs (off by default) |
-| `switch.<device>_album_views` | Switch | SmallTV-PRO only: keep every assigned view in the device's picture album, so a tap on the device [browses them](devices/README.md#browsing-views-with-the-touch-button) (off by default) |
+| `switch.<device>_album_views` | Switch | SmallTV-PRO only: keep every assigned view in the device's picture album, so a tap on the device [browses them](devices/README.md#browsing-views-with-the-touch-button) and View Cycling runs on the device (off by default) |
 | `number.<device>_refresh_interval` | Number | Seconds between renders (1-300) |
 | `number.<device>_image_quality` | Number | JPEG quality of uploaded frames (1-95) |
 | `select.<device>_display_rotation` | Select | Rotate the rendered image (0°, 90°, 180°, 270°) |

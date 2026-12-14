@@ -81,6 +81,10 @@ FORCED_REPUSH_INTERVAL = 300  # seconds
 # are rendered at most this often (each changed one is a flash write).
 ALBUM_VIEW_PREFIX = "dashboard_view_"
 ALBUM_VIEWS_INTERVAL = 300  # seconds
+# Without a slideshow the Picture app only repaints a picture that is selected
+# again, which also ends someone's browsing. A new frame of the dashboard does
+# that at most this often.
+ALBUM_RESELECT_INTERVAL = 60  # seconds
 
 # Config keys
 CONF_HOST = "host"

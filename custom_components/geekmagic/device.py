@@ -258,9 +258,9 @@ class GeekMagicDevice:
             autoplay=autoplay,
         )
 
-    async def set_album_browsing(self, enabled: bool) -> None:
-        """Hand the album to the device's touch button, or back to Auto display."""
-        await self.profile.set_album_browsing(enabled)
+    async def select_album_image(self, filename: str) -> None:
+        """Show one picture of the Pro's album and stop its slideshow."""
+        await self.profile.select_album_image(filename)
 
     async def get_pro_image_files(self) -> list[DeviceFile]:
         """List files in the stock firmware image album."""
