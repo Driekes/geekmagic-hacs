@@ -18,6 +18,7 @@ Entity IDs follow the device's name: a device named "Desk Display" gets `number.
 | `switch.<device>_view_cycling` | Switch | Automatically rotate through the assigned views, stepping over [skipped](#showing-and-skipping-views) ones (off by default; turning it on starts at 30 s) |
 | `number.<device>_view_cycle_interval` | Number | Seconds between views when cycling (0-300 in 1 s steps, 0 = manual only). An interval shorter than the refresh interval also sets how often the display renders while cycling. The interval counts from the end of one upload, so each view stays up for the interval plus the time the next frame takes to render and upload (a couple of seconds) |
 | `switch.<device>_animations` | Switch | Render [animated widgets](html-widget.md#animated-widgets-opt-in) as GIFs (off by default) |
+| `switch.<device>_album_views` | Switch | SmallTV-PRO only: keep every assigned view in the device's picture album, so a tap on the device [browses them](devices/README.md#browsing-views-with-the-touch-button) (off by default) |
 | `number.<device>_refresh_interval` | Number | Seconds between renders (1-300) |
 | `number.<device>_image_quality` | Number | JPEG quality of uploaded frames (1-95) |
 | `select.<device>_display_rotation` | Select | Rotate the rendered image (0°, 90°, 180°, 270°) |
@@ -43,6 +44,8 @@ Entity IDs follow the device's name: a device named "Desk Display" gets `number.
 ## Flash memory writes
 
 Every upload is a write to the device's flash memory. A frame identical to the one already on the screen is not uploaded again: a static dashboard is re-sent only every 5 minutes (in case the device rebooted or was switched to another mode), plus right after a manual refresh, a settings change, a notification, or the device coming back online. Content that changes on every refresh (a clock with seconds, a live camera) is still uploaded every time, and so is every view change while View Cycling is on, so a longer refresh or cycle interval and the Active switch below remain the main levers.
+
+With [Album Views](devices/README.md#browsing-views-with-the-touch-button) on, the assigned views that are not on screen are rendered every 5 minutes, and only the changed ones are uploaded.
 
 ## Presence-based sleep/wake
 

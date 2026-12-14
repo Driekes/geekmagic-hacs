@@ -26,6 +26,16 @@ Pro Picture mode is an album slideshow. During Pro setup, Home Assistant asks fo
 
 The Picture app's **Auto display** setting (in the device's web UI) is yours: the integration only turns it on, with a 1-second interval, when the album has never been configured, and otherwise leaves it as you set it. On older Pro firmware (V3.3.x) the Picture app only repaints the updated dashboard while Auto display is on, so if the dashboard stops updating there, turn it back on.
 
+### Browsing views with the touch button
+
+The stock firmware doesn't report taps to Home Assistant, but its Picture app shows the next picture of the album on a tap (seen on V3.4.88EN). Turn on the **Album Views** switch (`switch.<device>_album_views`) to keep every assigned view in the album: the view on screen stays `dashboard.jpg`, the others sit next to it as `dashboard_view_<n>.jpg`. A tap then browses your views, even while Home Assistant is down.
+
+- The views that are not on screen are refreshed every 5 minutes, and right after you edit, assign or show a view or press **Refresh Display**. The view on screen keeps following the refresh interval.
+- Home Assistant doesn't know which picture you tapped to: the Display select and the preview keep naming the view it last showed.
+- **Auto display** would flip through the views by itself. The 1-second setting the integration gives a new album is switched off with Album Views on, and back on with it off. Any other interval is left as you set it.
+- Use it instead of View Cycling. With both on, the album follows the cycled view only every 5 minutes, so a view can be missing or in there twice until then.
+- With **Manage Pro Picture Album** on, the cleanup spares these files. Turning Album Views off removes them, and never your own pictures.
+
 ## Alternative firmware
 
 For users interested in open-source firmware:

@@ -149,6 +149,7 @@ class FirmwareProfile:
     supports_rendered_dashboard = False
     supports_reboot = True
     requires_managed_album = False
+    supports_album_views = False
 
     def __init__(
         self,
@@ -182,6 +183,7 @@ class FirmwareProfile:
             brightness_range=self.brightness_range,
             user_warnings=self.user_warnings,
             requires_managed_album=self.requires_managed_album,
+            supports_album_views=self.supports_album_views,
         )
 
     @property
@@ -297,6 +299,9 @@ class FirmwareProfile:
             autoplay,
         )
 
+    async def set_album_browsing(self, enabled: bool) -> None:
+        """Prepare the album for browsing by hand; nothing to do without Album Views."""
+
     async def get_image_files(self) -> list[DeviceFile]:
         """List files in the stock firmware image album."""
         html = await self.transport.get_text("/filelist?dir=/image/")
@@ -335,8 +340,11 @@ class FirmwareProfile:
         """Return whether the stock firmware image album contains filename."""
         return any(file.name == filename for file in await self.get_image_files())
 
-    async def keep_only_image(self, filename: str) -> None:
+    async def keep_only_image(self, filename: str, keep_prefix: str | None = None) -> None:
         """Delete every album file except filename.
+
+        ``keep_prefix`` also spares the files whose name starts with it: the
+        other assigned views, when Album Views keeps them in the album.
 
         The uploaded file is looked for BEFORE anything is deleted. The
         listing is scraped from an undocumented HTML page and can lag an
@@ -348,8 +356,9 @@ class FirmwareProfile:
             raise RuntimeError(f"Uploaded image {filename} was not found in the album")
 
         for file in files:
-            if file.name != filename:
-                await self.delete_file(file.path)
+            if file.name == filename or (keep_prefix and file.name.startswith(keep_prefix)):
+                continue
+            await self.delete_file(file.path)
 
     async def upload(self, image_data: bytes, filename: str) -> None:
         """Upload an image to stock firmware storage."""
@@ -516,6 +525,7 @@ class StockProProfile(FirmwareProfile):
     display_mechanism = "picture_album"
     supports_rendered_dashboard = True
     requires_managed_album = True
+    supports_album_views = True
     user_warnings = (PRO_PICTURE_WARNING,)
     # Set once the album's Auto display setting has been read (and written if
     # the device had none); see _ensure_album_display.
@@ -622,6 +632,31 @@ class StockProProfile(FirmwareProfile):
             await self.set_album_display()
         self._album_display_checked = True
 
+    async def set_album_browsing(self, enabled: bool) -> None:
+        """Stop the album from flipping by itself while it holds several views.
+
+        ``_ensure_album_display`` gives a never-configured album a 1-second
+        slideshow, harmless with one picture but a flicker through the views
+        with more. Only that setting is switched off (and back on when
+        Album Views is): any other interval is a slideshow the user chose.
+        """
+        try:
+            album = await self.get_album_settings()
+        except aiohttp.ClientResponseError as err:
+            if err.status != 404:
+                raise
+            album = None
+        configured = album is not None and album.autoplay is not None
+        ours = album is not None and configured and album.interval == 1
+        if enabled:
+            if not configured:
+                await self.set_album_display(autoplay=0)
+            elif ours and album is not None and album.autoplay:
+                await self.set_album_display(gif_loop=None, autoplay=0)
+            self._album_display_checked = True
+        elif ours and album is not None and not album.autoplay:
+            await self.set_album_display(gif_loop=None, autoplay=1)
+
     async def set_image(self, filename: str, try_menu_navigation: bool = False) -> None:
         """Prepare Pro Picture album mode for the uploaded image."""
         await self._ensure_album_display()
@@ -639,7 +674,10 @@ class StockProProfile(FirmwareProfile):
         """Upload and display a Pro rendered dashboard."""
         await self.upload(request.image_data, request.filename)
         if request.allow_destructive_album_management:
-            await self.keep_only_image(request.filename)
+            if request.keep_prefix:
+                await self.keep_only_image(request.filename, request.keep_prefix)
+            else:
+                await self.keep_only_image(request.filename)
         await self.set_image(request.filename, try_menu_navigation=request.try_menu_navigation)
         _LOGGER.debug("Upload and display completed for %s", request.filename)
 

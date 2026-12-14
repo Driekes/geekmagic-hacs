@@ -75,6 +75,13 @@ MAX_IMAGE_SIZE = 400 * 1024  # 400KB max size for device uploads
 # switched to another mode on its own web UI.
 FORCED_REPUSH_INTERVAL = 300  # seconds
 
+# With Album Views on, the assigned views that are not on screen wait in the
+# device's picture album under this name plus their number, next to the
+# dashboard itself. They are only seen when someone browses to them, so they
+# are rendered at most this often (each changed one is a flash write).
+ALBUM_VIEW_PREFIX = "dashboard_view_"
+ALBUM_VIEWS_INTERVAL = 300  # seconds
+
 # Config keys
 CONF_HOST = "host"
 CONF_NAME = "name"
@@ -85,6 +92,7 @@ CONF_LAYOUT = "layout"
 CONF_CUSTOM_SLOTS = "custom_slots"
 CONF_WIDGETS = "widgets"
 CONF_MANAGE_PRO_ALBUM = "manage_pro_album"
+CONF_ALBUM_VIEWS = "album_views"
 CONF_PROFILE_ID = "profile_id"
 CONF_MODEL_NAME = "model_name"
 CONF_FIRMWARE_VERSION = "firmware_version"

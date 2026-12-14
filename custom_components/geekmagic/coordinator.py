@@ -17,7 +17,10 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
+    ALBUM_VIEW_PREFIX,
+    ALBUM_VIEWS_INTERVAL,
     BACKOFF_LOG_INTERVAL,
+    CONF_ALBUM_VIEWS,
     CONF_DISPLAY_ROTATION,
     CONF_ENABLE_ANIMATIONS,
     CONF_JPEG_QUALITY,
@@ -68,7 +71,10 @@ from .widgets.text import TextWidget
 from .widgets.theme import get_theme
 
 if TYPE_CHECKING:
+    from PIL import Image
+
     from .layouts.base import Layout
+    from .models import DeviceFile
     from .store import GeekMagicStore
     from .widgets.state import WidgetState
 
@@ -187,6 +193,16 @@ class GeekMagicCoordinator(DataUpdateCoordinator):
         # device back to custom image mode (issue #344).
         self._device_mode_lock = asyncio.Lock()
 
+        # Album Views: the other assigned views, kept in the device's picture
+        # album for its touch button. Their inputs are their own, so gathering
+        # them never drops what the view on screen falls back on.
+        self._album_inputs = FrameInputs(hass)
+        self._album_uploads: dict[str, bytes] = {}  # filename -> what it holds
+        # (push epoch, screen shown, monotonic time) of the last full sync
+        self._album_synced: tuple[int, int, float] | None = None
+        # Set while the album still holds views of a switched-off Album Views
+        self._album_cleanup_pending: bool = False
+
         # Notification state
         self._notification_expiry: float = 0
         self._notification_data: dict[str, Any] | None = None
@@ -291,6 +307,7 @@ class GeekMagicCoordinator(DataUpdateCoordinator):
         self._view_ids = []
         # New widgets, new template sources: drop the compiled ones
         self._inputs.widget_templates.clear()
+        self._album_inputs.widget_templates.clear()
 
         # Check for new format first (global views)
         assigned_views = self.options.get(CONF_ASSIGNED_VIEWS, [])
@@ -705,6 +722,8 @@ class GeekMagicCoordinator(DataUpdateCoordinator):
             if 0 <= self._current_screen < len(self._view_ids)
             else None
         )
+        if CONF_ALBUM_VIEWS in changed:
+            self._album_cleanup_pending = not migrated.get(CONF_ALBUM_VIEWS)
         self.options = migrated
         new_assigned_views = list(self.options.get(CONF_ASSIGNED_VIEWS, []))
 
@@ -762,9 +781,11 @@ class GeekMagicCoordinator(DataUpdateCoordinator):
         self._base_update_interval = self._tick_interval()
         self.update_interval = timedelta(seconds=self._base_update_interval)
 
-    def _build_widget_states(self, layout: Layout) -> dict[int, WidgetState]:
+    def _build_widget_states(
+        self, layout: Layout, inputs: FrameInputs | None = None
+    ) -> dict[int, WidgetState]:
         """Build each widget's state from the gathered inputs (executor)."""
-        return self._inputs.widget_states(layout)
+        return (inputs or self._inputs).widget_states(layout)
 
     async def _async_gather_inputs(self, screen: int) -> None:
         """Gather everything a frame of ``screen`` reads, templates last."""
@@ -816,8 +837,21 @@ class GeekMagicCoordinator(DataUpdateCoordinator):
             type(layout).__name__,
             sum(1 for s in layout.slots if s.widget is not None),
         )
-        widget_states = self._build_widget_states(layout)
+        payload, frame, filename = self._render_layout(layout, self._inputs)
         rotation = self.options.get(CONF_DISPLAY_ROTATION, DEFAULT_DISPLAY_ROTATION)
+        return payload, self.renderer.to_png(frame, rotation=rotation), filename
+
+    def _render_layout(
+        self, layout: Layout, inputs: FrameInputs, stem: str = "dashboard"
+    ) -> tuple[bytes, Image.Image, str]:
+        """Render ``layout`` to the file the device is sent (executor).
+
+        Returns the payload, its (first) frame and the filename: ``stem``
+        plus the extension of what was encoded.
+        """
+        widget_states = self._build_widget_states(layout, inputs)
+        rotation = self.options.get(CONF_DISPLAY_ROTATION, DEFAULT_DISPLAY_ROTATION)
+        jpeg_quality = self.options.get(CONF_JPEG_QUALITY, DEFAULT_JPEG_QUALITY)
 
         # Animated path (opt-in): render CSS animations to a looping GIF.
         if (
@@ -827,9 +861,8 @@ class GeekMagicCoordinator(DataUpdateCoordinator):
         ):
             animation = render_animated(self.renderer, layout, widget_states, rotation)
             if animation is not None:
-                png_data = self.renderer.to_png(animation.first_frame, rotation=rotation)
                 if animation.fits_upload:
-                    return animation.gif, png_data, "dashboard.gif"
+                    return animation.gif, animation.first_frame, f"{stem}.gif"
                 # Ship the first frame as a still instead of an upload the
                 # device would reject.
                 _LOGGER.warning(
@@ -837,20 +870,15 @@ class GeekMagicCoordinator(DataUpdateCoordinator):
                     len(animation.gif),
                     MAX_IMAGE_SIZE,
                 )
-                jpeg_quality = self.options.get(CONF_JPEG_QUALITY, DEFAULT_JPEG_QUALITY)
                 jpeg_data = self.renderer.to_jpeg(
                     animation.first_frame, quality=jpeg_quality, rotation=rotation
                 )
-                return jpeg_data, png_data, "dashboard.jpg"
+                return jpeg_data, animation.first_frame, f"{stem}.jpg"
             _LOGGER.warning("Animated render failed; falling back to a still frame")
 
         img = render_still(self.renderer, layout, widget_states)
-
-        jpeg_quality = self.options.get(CONF_JPEG_QUALITY, DEFAULT_JPEG_QUALITY)
         jpeg_data = self.renderer.to_jpeg(img, quality=jpeg_quality, rotation=rotation)
-        png_data = self.renderer.to_png(img, rotation=rotation)
-
-        return jpeg_data, png_data, "dashboard.jpg"
+        return jpeg_data, img, f"{stem}.jpg"
 
     async def trigger_notification(self, data: dict[str, Any]) -> None:
         """Trigger a notification on this device.
@@ -1175,7 +1203,9 @@ class GeekMagicCoordinator(DataUpdateCoordinator):
                     "theme": self._builtin_theme,
                 }
 
-            return await self._async_render_and_push(state_read)
+            result = await self._async_render_and_push(state_read)
+            await self._async_sync_album_views()
+            return result  # noqa: TRY300
 
         except UpdateFailed:
             # Re-raise UpdateFailed without additional logging (already logged)
@@ -1365,11 +1395,129 @@ class GeekMagicCoordinator(DataUpdateCoordinator):
                     filename=filename,
                     allow_destructive_album_management=manage_album,
                     try_menu_navigation=False,
+                    keep_prefix=ALBUM_VIEW_PREFIX if self.album_views_enabled else None,
                 )
             )
             if epoch == self._push_epoch:
                 self._last_push = (key, time.monotonic())
             return True
+
+    @property
+    def album_views_enabled(self) -> bool:
+        """Whether the other assigned views are kept in the device's album."""
+        return (
+            bool(self.options.get(CONF_ALBUM_VIEWS, False))
+            and self.device.capabilities.supports_album_views is True
+        )
+
+    def _album_sync_due(self) -> bool:
+        """Whether the album's other views need rendering again.
+
+        On every change that invalidates the frame on screen (options, an
+        edited view, a manual refresh, an outage), when another view was
+        asked for, and otherwise every ``ALBUM_VIEWS_INTERVAL``. View Cycling
+        moves the screen too, but following it would rewrite the album on
+        every step.
+        """
+        if self._album_synced is None:
+            return True
+        epoch, screen, synced_at = self._album_synced
+        if epoch != self._push_epoch:
+            return True
+        cycling = (
+            self.options.get(CONF_SCREEN_CYCLE_INTERVAL, DEFAULT_SCREEN_CYCLE_INTERVAL) > 0
+            and self._has_cycle()
+        )
+        if screen != self._current_screen and not cycling:
+            return True
+        # Slack: with a refresh interval as long as this one, a few ms of
+        # jitter would otherwise skip every other sync.
+        return time.monotonic() - synced_at >= ALBUM_VIEWS_INTERVAL - CYCLE_DEADLINE_SLACK
+
+    async def _async_sync_album_views(self) -> None:
+        """Keep the assigned views that are not on screen in the Pro's album.
+
+        The firmware's Picture app moves through the album on a tap, but the
+        dashboard is a single file there. With Album Views on, every other
+        view sits next to it, so the tap browses them without Home Assistant
+        having to hear about it (the stock firmware reports no taps).
+
+        Best effort: the view on screen has already been pushed, so a failure
+        here only leaves the others as they were until the next update.
+        """
+        if self._display_mode != "custom" or self._paused:
+            return
+        try:
+            if self.album_views_enabled:
+                if self._album_sync_due():
+                    await self._async_upload_album_views()
+            elif self._album_cleanup_pending:
+                await self._async_remove_album_views()
+        except Exception as err:
+            _LOGGER.debug("Could not update the album's other views: %s", err)
+
+    async def _async_upload_album_views(self) -> None:
+        """Render the views not on screen and upload the ones that changed."""
+        epoch, shown = self._push_epoch, self._current_screen
+
+        def superseded() -> bool:
+            return (
+                epoch != self._push_epoch
+                or shown != self._current_screen
+                or self._display_mode != "custom"
+                or self._paused
+            )
+
+        if self._album_synced is None:
+            await self.device.set_album_browsing(True)
+
+        # The listing decides, not our memory: a file the device lost (a
+        # reset, a cleanup on its web page) is uploaded again.
+        files = await self.device.get_pro_image_files()
+        present = {file.name for file in files}
+        self._album_inputs.display = resolve_display_context(self.hass, self.config_entry)
+        wanted: set[str] = set()
+        for index, layout in enumerate(list(self._layouts)):
+            if index == shown:
+                continue
+            await self._album_inputs.async_gather(layout_widgets(layout))
+            payload, _frame, filename = await self.hass.async_add_executor_job(
+                self._render_layout,
+                layout,
+                self._album_inputs,
+                f"{ALBUM_VIEW_PREFIX}{index + 1}",
+            )
+            wanted.add(filename)
+            if filename in present and self._album_uploads.get(filename) == payload:
+                continue
+            async with self._device_mode_lock:
+                if superseded():
+                    return
+                self._album_uploads.pop(filename, None)
+                await self.device.upload(payload, filename)
+                self._album_uploads[filename] = payload
+
+        async with self._device_mode_lock:
+            if superseded():
+                return
+            await self._async_delete_album_views(files, keep=wanted)
+            self._album_synced = (epoch, shown, time.monotonic())
+
+    async def _async_remove_album_views(self) -> None:
+        """Take the other views out of the album after Album Views went off."""
+        async with self._device_mode_lock:
+            files = await self.device.get_pro_image_files()
+            await self._async_delete_album_views(files, keep=set())
+            await self.device.set_album_browsing(False)
+            self._album_synced = None
+            self._album_cleanup_pending = False
+
+    async def _async_delete_album_views(self, files: list[DeviceFile], keep: set[str]) -> None:
+        """Delete our own view files that are not in ``keep``, nobody else's."""
+        for file in files:
+            if file.name.startswith(ALBUM_VIEW_PREFIX) and file.name not in keep:
+                await self.device.delete_file(file.path)
+                self._album_uploads.pop(file.name, None)
 
     def _device_in_builtin_theme(self) -> bool:
         """Return True when this cycle's device state reports a non-custom theme.
